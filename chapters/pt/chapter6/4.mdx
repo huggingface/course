@@ -1,0 +1,120 @@
+# Normalização e pré-tokenização[[normalization-and-pre-tokenization]]
+
+<CourseFloatingBanner chapter={6}
+  classNames="absolute z-10 right-0 top-0"
+  notebooks={[
+    {label: "Google Colab", value: "https://colab.research.google.com/github/huggingface/notebooks/blob/master/course/en/chapter6/section4.ipynb"},
+    {label: "Aws Studio", value: "https://studiolab.sagemaker.aws/import/github/huggingface/notebooks/blob/master/course/en/chapter6/section4.ipynb"},
+]} />
+
+Antes de nos aprofundarmos nos três algoritmos de tokenização de subpalavras mais comuns usados com modelos Transformer (Byte-Pair Encoding [BPE], WordPiece e Unigram), vamos primeiro dar uma olhada no pré-processamento que cada tokenizador aplica ao texto. Aqui está uma visão geral das etapas do pipeline de tokenização:
+
+<div class="flex justify-center">
+<img class="block dark:hidden" src="https://huggingface.co/datasets/huggingface-course/documentation-images/resolve/main/en/chapter6/tokenization_pipeline.svg" alt="The tokenization pipeline.">
+<img class="hidden dark:block" src="https://huggingface.co/datasets/huggingface-course/documentation-images/resolve/main/en/chapter6/tokenization_pipeline-dark.svg" alt="The tokenization pipeline.">
+</div>
+
+Antes de dividir um texto em subtokens (de acordo com o seu modelo), o tokenizador executa duas etapas: _normalização_ e _pré-tokenização_.
+
+## Normalização[[normalization]]
+
+<Youtube id="4IIC2jI9CaU"/>
+
+A etapa de normalização envolve uma limpeza geral, como remover espaços em branco desnecessários, converter para minúsculas e/ou remover acentos. Se você conhece a [normalização Unicode](http://www.unicode.org/reports/tr15/) (como NFC ou NFKC), isso também é algo que o tokenizador pode aplicar.
+
+O `tokenizer` do 🤗 Transformers tem um atributo chamado `backend_tokenizer` que dá acesso ao tokenizador subjacente da biblioteca 🤗 Tokenizers:
+
+```py
+from transformers import AutoTokenizer
+
+tokenizer = AutoTokenizer.from_pretrained("bert-base-uncased")
+print(type(tokenizer.backend_tokenizer))
+```
+
+```python out
+<class 'tokenizers.Tokenizer'>
+```
+
+O atributo `normalizer` do objeto `tokenizer` tem um método `normalize_str()` que podemos usar para ver como a normalização é feita:
+
+```py
+print(tokenizer.backend_tokenizer.normalizer.normalize_str("Héllò hôw are ü?"))
+```
+
+```python out
+'hello how are u?'
+```
+
+Neste exemplo, como escolhemos o checkpoint `bert-base-uncased`, a normalização converteu o texto para minúsculas e removeu os acentos.
+
+> [!TIP]
+> ✏️ **Experimente!** Carregue um tokenizador a partir do checkpoint `bert-base-cased` e passe o mesmo exemplo para ele. Quais são as principais diferenças que você consegue ver entre as versões cased e uncased do tokenizador?
+
+## Pré-tokenização[[pre-tokenization]]
+
+<Youtube id="grlLV8AIXug"/>
+
+Como veremos nas próximas seções, um tokenizador não pode ser treinado apenas com texto bruto. Em vez disso, primeiro precisamos dividir os textos em pequenas entidades, como palavras. É aí que entra a etapa de pré-tokenização. Como vimos no [Capítulo 2](/course/chapter2), um tokenizador baseado em palavras pode simplesmente dividir um texto bruto em palavras usando os espaços em branco e a pontuação. Essas palavras serão os limites dos subtokens que o tokenizador pode aprender durante o treinamento.
+
+Para ver como um tokenizador rápido realiza a pré-tokenização, podemos usar o método `pre_tokenize_str()` do atributo `pre_tokenizer` do objeto `tokenizer`:
+
+```py
+tokenizer.backend_tokenizer.pre_tokenizer.pre_tokenize_str("Hello, how are  you?")
+```
+
+```python out
+[('Hello', (0, 5)), (',', (5, 6)), ('how', (7, 10)), ('are', (11, 14)), ('you', (16, 19)), ('?', (19, 20))]
+```
+
+Observe como o tokenizador já está acompanhando os offsets, que é como ele consegue nos fornecer o mapeamento de offset que usamos na seção anterior. Aqui o tokenizador ignora os dois espaços e os substitui por apenas um, mas o offset pula entre `are` e `you` para levar isso em conta.
+
+Como estamos usando um tokenizador do BERT, a pré-tokenização envolve dividir o texto nos espaços em branco e na pontuação. Outros tokenizadores podem ter regras diferentes para essa etapa. Por exemplo, se usarmos o tokenizador do GPT-2:
+
+```py
+tokenizer = AutoTokenizer.from_pretrained("gpt2")
+tokenizer.backend_tokenizer.pre_tokenizer.pre_tokenize_str("Hello, how are  you?")
+```
+
+ele também vai dividir o texto nos espaços em branco e na pontuação, mas vai manter os espaços e substituí-los por um símbolo `Ġ`, o que permite recuperar os espaços originais se decodificarmos os tokens:
+
+```python out
+[('Hello', (0, 5)), (',', (5, 6)), ('Ġhow', (6, 10)), ('Ġare', (10, 14)), ('Ġ', (14, 15)), ('Ġyou', (15, 19)),
+ ('?', (19, 20))]
+```
+
+Observe também que, ao contrário do tokenizador do BERT, este tokenizador não ignora o espaço duplo.
+
+Como último exemplo, vamos dar uma olhada no tokenizador do T5, que é baseado no algoritmo SentencePiece:
+
+```py
+tokenizer = AutoTokenizer.from_pretrained("t5-small")
+tokenizer.backend_tokenizer.pre_tokenizer.pre_tokenize_str("Hello, how are  you?")
+```
+
+```python out
+[('▁Hello,', (0, 6)), ('▁how', (7, 10)), ('▁are', (11, 14)), ('▁you?', (16, 20))]
+```
+
+Assim como o tokenizador do GPT-2, este mantém os espaços e os substitui por um token específico (`_`), mas o tokenizador do T5 divide o texto apenas nos espaços em branco, não na pontuação. Observe também que ele adicionou um espaço por padrão no início da frase (antes de `Hello`) e ignorou o espaço duplo entre `are` e `you`.
+
+Agora que vimos um pouco de como alguns tokenizadores diferentes processam o texto, podemos começar a explorar os próprios algoritmos por trás deles. Vamos começar com uma rápida olhada no SentencePiece, que tem uma aplicação bem ampla; depois, ao longo das próximas três seções, vamos examinar como funcionam os três principais algoritmos usados na tokenização de subpalavras.
+
+## SentencePiece[[sentencepiece]]
+
+O [SentencePiece](https://github.com/google/sentencepiece) é um algoritmo de tokenização para o pré-processamento de texto que você pode usar com qualquer um dos modelos que veremos nas próximas três seções. Ele trata o texto como uma sequência de caracteres Unicode e substitui os espaços por um caractere especial, `▁`. Usado em conjunto com o algoritmo Unigram (veja a [seção 7](/course/chapter6/7)), ele nem sequer precisa de uma etapa de pré-tokenização, o que é muito útil para idiomas em que o caractere de espaço não é usado (como o chinês ou o japonês).
+
+A outra característica principal do SentencePiece é a *tokenização reversível*: como não há nenhum tratamento especial para os espaços, a decodificação dos tokens é feita simplesmente concatenando-os e substituindo os `_`s por espaços -- o que resulta no texto normalizado. Como vimos antes, o tokenizador do BERT remove espaços repetidos, então a sua tokenização não é reversível.
+
+## Visão geral dos algoritmos[[algorithm-overview]]
+
+Nas próximas seções, vamos nos aprofundar nos três principais algoritmos de tokenização de subpalavras: BPE (usado pelo GPT-2 e outros), WordPiece (usado, por exemplo, pelo BERT) e Unigram (usado pelo T5 e outros). Antes de começarmos, aqui está uma visão geral rápida de como cada um deles funciona. Não hesite em voltar a esta tabela depois de ler cada uma das próximas seções, caso ela ainda não faça sentido para você.
+
+
+Modelo | BPE | WordPiece | Unigram
+:----:|:---:|:---------:|:------:
+Treinamento | Começa com um vocabulário pequeno e aprende regras para mesclar tokens | Começa com um vocabulário pequeno e aprende regras para mesclar tokens | Começa com um vocabulário grande e aprende regras para remover tokens
+Etapa de treinamento | Mescla os tokens correspondentes ao par mais comum | Mescla os tokens correspondentes ao par com a melhor pontuação, baseada na frequência do par, privilegiando pares em que cada token individual é menos frequente | Remove todos os tokens do vocabulário que vão minimizar a perda calculada em todo o corpus
+Aprende | Regras de mesclagem (merges) e um vocabulário | Apenas um vocabulário | Um vocabulário com uma pontuação para cada token
+Codificação | Divide uma palavra em caracteres e aplica as mesclagens aprendidas durante o treinamento | Encontra a maior subpalavra, a partir do início, que está no vocabulário e depois faz o mesmo com o restante da palavra | Encontra a divisão em tokens mais provável, usando as pontuações aprendidas durante o treinamento
+
+Agora vamos mergulhar no BPE!
