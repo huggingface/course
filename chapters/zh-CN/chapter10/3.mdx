@@ -1,0 +1,108 @@
+# 将数据集加载到 Argilla[[load-your-dataset-to-argilla]]
+
+<CourseFloatingBanner chapter={10}
+  classNames="absolute z-10 right-0 top-0"
+  notebooks={[
+    {label: "Google Colab", value: "https://colab.research.google.com/github/huggingface/notebooks/blob/master/course/en/chapter10/section3.ipynb"},
+    {label: "Aws Studio", value: "https://studiolab.sagemaker.aws/import/github/huggingface/notebooks/blob/master/course/en/chapter10/section3.ipynb"},
+]} />
+
+根据你正在处理的 NLP 任务以及具体的用例或应用，你的数据和标注任务会有所不同。在本课程的这一节中，我们将使用[一个收集新闻的数据集](https://huggingface.co/datasets/SetFit/ag_news)来完成两项任务：针对每段文本主题的文本分类，以及识别所提及命名实体的词元分类。
+
+<iframe
+  src="https://huggingface.co/datasets/SetFit/ag_news/embed/viewer/default/train"
+  frameborder="0"
+  width="100%"
+  height="560px"
+></iframe>
+
+可以直接使用 Argilla 界面从 Hub 导入数据集，但我们将使用 SDK，以便学习在需要时如何对数据进行进一步编辑。
+
+## 配置数据集
+
+第一步是连接到我们的 Argilla 实例，就像上一节中所做的那样：
+
+```python
+import argilla as rg
+
+HF_TOKEN = "..."  # only for private spaces
+
+client = rg.Argilla(
+    api_url="...",
+    api_key="...",
+    headers={"Authorization": f"Bearer {HF_TOKEN}"},  # only for private spaces
+)
+```
+
+现在我们可以考虑数据集在 Argilla 中的设置。这些设置代表我们将对数据执行的标注任务。首先，我们可以从 Hub 加载数据集并检查其特征，以确保正确配置数据集。
+
+```python
+from datasets import load_dataset
+
+data = load_dataset("SetFit/ag_news", split="train")
+data.features
+```
+
+这些是我们数据集的特征：
+
+```python out
+{'text': Value(dtype='string', id=None),
+ 'label': Value(dtype='int64', id=None),
+ 'label_text': Value(dtype='string', id=None)}
+```
+
+它包含一个 `text` 字段，以及一些用于文本分类的初始标签。我们将把这些标签连同用于命名实体的 `spans` 问题一起添加到数据集设置中：
+
+```python
+settings = rg.Settings(
+    fields=[rg.TextField(name="text")],
+    questions=[
+        rg.LabelQuestion(
+            name="label", title="Classify the text:", labels=data.unique("label_text")
+        ),
+        rg.SpanQuestion(
+            name="entities",
+            title="Highlight all the entities in the text:",
+            labels=["PERSON", "ORG", "LOC", "EVENT"],
+            field="text",
+        ),
+    ],
+)
+```
+
+让我们更深入地看看这些设置的含义。首先，我们定义了**字段（fields）**，其中包含我们将要标注的信息。在本例中，我们只有一个字段，且是文本形式，因此我们选择了 `TextField`。
+
+然后，我们定义**问题（questions）**，它们表示我们要对数据执行的任务：
+
+- 对于文本分类任务，我们选择了 `LabelQuestion`，并使用 `label_text` 列的唯一值作为标签，以确保该问题与数据集中已有的标签兼容。
+- 对于词元分类任务，我们需要一个 `SpanQuestion`。我们定义了一组将用于该任务的标签，以及将在其上绘制 span 的字段。
+
+要了解所有可用的字段和问题类型，以及元数据和向量等其他高级设置，请查阅 [Argilla 文档](https://docs.argilla.io/latest/how_to_guides/dataset/#define-dataset-settings)。
+
+## 上传数据集
+
+现在我们已经定义了一些设置，可以创建数据集了：
+
+```python
+dataset = rg.Dataset(name="ag_news", settings=settings)
+
+dataset.create()
+```
+
+数据集现在出现在我们的 Argilla 实例中，但你会发现它是空的：
+
+<img src="https://huggingface.co/datasets/huggingface-course/documentation-images/resolve/main/en/chapter10/empty_dataset.png" alt="Screenshot of the empty dataset."/>
+
+现在我们需要添加要标注的记录，也就是数据集中的行。为此，我们只需将数据作为记录记录（log）进去，并为那些在 Hub 和 Argilla 数据集中名称不同的元素提供映射：
+
+```python
+dataset.records.log(data, mapping={"label_text": "label"})
+```
+
+在映射中，我们指定数据集中的 `label_text` 列应映射到名为 `label` 的问题。这样，我们就能将数据集中已有的标签作为预标注，从而加快标注速度。
+
+在记录持续写入的同时，你已经可以开始在 Argilla 界面中处理数据集了。此时，它应该看起来像这样：
+
+<img src="https://huggingface.co/datasets/huggingface-course/documentation-images/resolve/main/en/chapter10/argilla_initial_dataset.png" alt="Screenshot of the dataset in Argilla."/>
+
+现在我们的数据集已准备好开始标注了！
