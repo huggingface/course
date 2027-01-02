@@ -296,7 +296,7 @@ model.config.id2label
 
 As we saw earlier, there are 9 labels: `O` is the label for the tokens that are not in any named entity (it stands for "outside"), and we then have two labels for each type of entity (miscellaneous, person, organization, and location). The label `B-XXX` indicates the token is at the beginning of an entity `XXX` and the label `I-XXX` indicates the token is inside the entity `XXX`. For instance, in the current example we would expect our model to classify the token `S` as `B-PER` (beginning of a person entity) and the tokens `##yl`, `##va` and `##in` as `I-PER` (inside a person entity). 
 
-You might think the model was wrong in this case as it gave the label `I-PER` to all four of these tokens, but that's not entirely true. There are actually two formats for those `B-` and `I-` labels: *IOB1* and *IOB2*. The IOB2 format (in pink below), is the one we introduced whereas in the IOB1 format (in blue), the labels beginning with `B-` are only ever used to separate two adjacent entities of the same type. The model we are using was fine-tuned on a dataset using that format, which is why it assigns the label `I-PER` to the `S` token.
+You might think the model was wrong in this case as it gave the label `I-PER` to all four of these tokens, but that's not entirely true. There are actually two formats for those `B-` and `I-` labels: *IOB1* and *IOB2*. The IOB2 format (in pink below), is the one we introduced whereas in the IOB1 format (in blue), the labels beginning with `B-` are only ever used to separate two adjacent entities of the same type. An initial `I-PER` is valid in IOB1. These tags are model predictions: if the model misses the boundary between two adjacent people, grouping the tags alone cannot recover it.
 
 <div class="flex justify-center">
 <img class="block dark:hidden" src="https://huggingface.co/datasets/huggingface-course/documentation-images/resolve/main/en/chapter6/IOB_versions.svg" alt="IOB1 vs IOB2 format"/>
@@ -313,7 +313,7 @@ for idx, pred in enumerate(predictions):
     label = model.config.id2label[pred]
     if label != "O":
         results.append(
-            {"entity": label, "score": probabilities[idx][pred], "word": tokens[idx]}
+            {"entity": label, "score": probabilities[idx][pred], "index": idx, "word": tokens[idx]}
         )
 
 print(results)
@@ -371,6 +371,7 @@ for idx, pred in enumerate(predictions):
             {
                 "entity": label,
                 "score": probabilities[idx][pred],
+                "index": idx,
                 "word": tokens[idx],
                 "start": start,
                 "end": end,
@@ -421,34 +422,28 @@ idx = 0
 while idx < len(predictions):
     pred = predictions[idx]
     label = model.config.id2label[pred]
-    if label != "O":
-        # Remove the B- or I-
-        label = label[2:]
-        start, _ = offsets[idx]
+    if label == "O":
+        idx += 1
+        continue
 
-        # Grab all the tokens labeled with I-label
-        all_scores = []
-        while (
-            idx < len(predictions)
-            and model.config.id2label[predictions[idx]] == f"I-{label}"
-        ):
-            all_scores.append(probabilities[idx][pred])
-            _, end = offsets[idx]
-            idx += 1
-
-        # The score is the mean of all the scores of the tokens in that grouped entity
-        score = np.mean(all_scores).item()
-        word = example[start:end]
-        results.append(
-            {
-                "entity_group": label,
-                "score": score,
-                "word": word,
-                "start": start,
-                "end": end,
-            }
-        )
+    entity_type = label[2:]
+    start, end = offsets[idx]
+    all_scores = [probabilities[idx][pred]]
     idx += 1
+    while idx < len(predictions) and model.config.id2label[predictions[idx]] == f"I-{entity_type}":
+        all_scores.append(probabilities[idx][predictions[idx]])
+        _, end = offsets[idx]
+        idx += 1
+
+    results.append(
+        {
+            "entity_group": entity_type,
+            "score": np.mean(all_scores).item(),
+            "word": example[start:end],
+            "start": start,
+            "end": end,
+        }
+    )
 
 print(results)
 ```
