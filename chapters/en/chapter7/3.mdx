@@ -717,11 +717,13 @@ We're now ready to run `trainer.train()` -- but before doing so let's briefly lo
 
 <Youtube id="NURcDHhYe98"/>
 
-Unlike other tasks like text classification or question answering where we're given a labeled corpus to train on, with language modeling we don't have any explicit labels. So how do we determine what makes a good language model? Like with the autocorrect feature in your phone, a good language model is one that assigns high probabilities to sentences that are grammatically correct, and low probabilities to nonsense sentences. To give you a better idea of what this looks like, you can find whole sets of "autocorrect fails" online, where the model in a person's phone has produced some rather funny (and often inappropriate) completions! 
+How well can our model predict the tokens we masked? We'll track the exponential of the cross-entropy loss on those tokens. A lower score means the model assigned higher probabilities to the correct tokens on average.
+
+In this section, *perplexity* refers to this score for a particular set of masked positions. A masked language model can use context on both sides of a mask, so the score isn't directly comparable to [perplexity for causal language models](https://huggingface.co/docs/transformers/en/perplexity).
 
 {#if fw === 'pt'}
 
-Assuming our test set consists mostly of sentences that are grammatically correct, then one way to measure the quality of our language model is to calculate the probabilities it assigns to the next word in all the sentences of the test set. High probabilities indicates that the model is not "surprised" or "perplexed" by the unseen examples, and suggests it has learned the basic patterns of grammar in the language. There are various mathematical definitions of perplexity, but the one we'll use defines it as the exponential of the cross-entropy loss. Thus, we can calculate the perplexity of our pretrained model by using the `Trainer.evaluate()` function to compute the cross-entropy loss on the test set and then taking the exponential of the result:
+We can get the evaluation loss from `Trainer.evaluate()` and exponentiate it:
 
 ```python
 import math
@@ -732,7 +734,7 @@ print(f">>> Perplexity: {math.exp(eval_results['eval_loss']):.2f}")
 
 {:else}
 
-Assuming our test set consists mostly of sentences that are grammatically correct, then one way to measure the quality of our language model is to calculate the probabilities it assigns to the next word in all the sentences of the test set. High probabilities indicates that the model indicates that the model is not "surprised" or "perplexed" by the unseen examples, and suggests it has learned the basic patterns of grammar in the language. There are various mathematical definitions of perplexity, but the one we'll use defines it as the exponential of the cross-entropy loss. Thus, we can calculate the perplexity of our pretrained model by using the `model.evaluate()` method to compute the cross-entropy loss on the test set and then taking the exponential of the result:
+We can get the evaluation loss from `model.evaluate()` and exponentiate it:
 
 ```python
 import math
@@ -919,7 +921,11 @@ output_dir = model_name
 repo = Repository(output_dir, clone_from=repo_name)
 ```
 
-With that done, it's just a simple matter of writing out the full training and evaluation loop:
+One detail matters when we evaluate our model. Imagine two batches with 10 and 30 masked tokens. If we average the two batch losses, each token in the first batch gets three times as much weight as a token in the second. Instead, we'll sum the losses and divide by the total number of masked tokens.
+
+We'll flatten the batch and sequence dimensions, compute a loss for each token with `reduction="none"`, then reshape the losses to match the labels. PyTorch gives positions labeled `-100` a loss of zero, so we'll leave them out of the count too. We'll keep one loss sum and one count per example until [`gather_for_metrics()`](https://huggingface.co/docs/accelerate/en/package_reference/accelerator#accelerate.Accelerator.gather_for_metrics) has removed any examples repeated to fill the last batch across processes.
+
+Here's the full training and evaluation loop:
 
 ```python
 from tqdm.auto import tqdm
@@ -943,18 +949,26 @@ for epoch in range(num_train_epochs):
 
     # Evaluation
     model.eval()
-    losses = []
-    for step, batch in enumerate(eval_dataloader):
+    total_loss = 0
+    total_tokens = 0
+    for batch in eval_dataloader:
+        labels = batch.pop("labels")
         with torch.no_grad():
-            outputs = model(**batch)
+            logits = model(**batch).logits
+            token_losses = torch.nn.functional.cross_entropy(
+                logits.reshape(-1, logits.size(-1)), labels.reshape(-1), reduction="none"
+            ).view_as(labels)
 
-        loss = outputs.loss
-        losses.append(accelerator.gather(loss.repeat(batch_size)))
+        loss_sums, token_counts = accelerator.gather_for_metrics(
+            (token_losses.sum(dim=1), (labels != -100).sum(dim=1))
+        )
+        total_loss += loss_sums.sum()
+        total_tokens += token_counts.sum()
 
-    losses = torch.cat(losses)
-    losses = losses[: len(eval_dataset)]
+    if total_tokens == 0:
+        raise ValueError("The evaluation set has no masked tokens.")
     try:
-        perplexity = math.exp(torch.mean(losses))
+        perplexity = math.exp(total_loss / total_tokens)
     except OverflowError:
         perplexity = float("inf")
 
@@ -971,13 +985,7 @@ for epoch in range(num_train_epochs):
         )
 ```
 
-```python out
->>> Epoch 0: Perplexity: 11.397545307900472
->>> Epoch 1: Perplexity: 10.904909330983092
->>> Epoch 2: Perplexity: 10.729503505340409
-```
-
-Cool, we've been able to evaluate perplexity with each epoch and ensure that multiple training runs are reproducible!
+Now we can compare scores across epochs using the same masked positions. If you change the evaluation batch size while keeping the model and masks fixed, the score should stay the same up to rounding.
 
 {/if}
 
