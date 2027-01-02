@@ -681,22 +681,26 @@ from torch.nn import CrossEntropyLoss
 import torch
 
 
-def keytoken_weighted_loss(inputs, logits, keytoken_ids, alpha=1.0):
+def loss_per_sample(inputs, logits):
     # Shift so that tokens < n predict n
     shift_labels = inputs[..., 1:].contiguous()
     shift_logits = logits[..., :-1, :].contiguous()
     # Calculate per-token loss
-    loss_fct = CrossEntropyLoss(reduce=False)
+    loss_fct = CrossEntropyLoss(reduction="none")
     loss = loss_fct(shift_logits.view(-1, shift_logits.size(-1)), shift_labels.view(-1))
     # Resize and average loss per sample
-    loss_per_sample = loss.view(shift_logits.size(0), shift_logits.size(1)).mean(axis=1)
+    return loss.view(shift_logits.size(0), shift_logits.size(1)).mean(dim=1)
+
+
+def keytoken_weighted_loss(inputs, logits, keytoken_ids, alpha=1.0):
+    losses = loss_per_sample(inputs, logits)
     # Calculate and scale weighting
     weights = torch.stack([(inputs == kt).float() for kt in keytoken_ids]).sum(
         axis=[0, 2]
     )
     weights = alpha * (1.0 + weights)
     # Calculate weighted average
-    weighted_loss = (loss_per_sample * weights).mean()
+    weighted_loss = (losses * weights).mean()
     return weighted_loss
 ```
 
@@ -735,23 +739,19 @@ def get_grouped_params(model, no_decay=["bias", "LayerNorm.weight"]):
     ]
 ```
 
-Since we want to evaluate the model regularly on the validation set during training, let's write a function for that as well. It just runs through the evaluation dataloader and gathers all the losses across processes:
+For validation, we'll reuse `loss_per_sample()` without the keyword weights. Each sequence has the same length, so averaging these losses gives every predicted token the same weight, even when the last batch is smaller. We'll use `accelerator.gather_for_metrics()` to collect one loss per sequence across processes and drop any examples duplicated to fill the last batch.
 
 ```py
 def evaluate():
     model.eval()
     losses = []
-    for step, batch in enumerate(eval_dataloader):
+    for batch in eval_dataloader:
         with torch.no_grad():
-            outputs = model(batch["input_ids"], labels=batch["input_ids"])
-
-        losses.append(accelerator.gather(outputs.loss))
+            inputs = batch["input_ids"]
+            logits = model(inputs).logits
+            losses.append(accelerator.gather_for_metrics(loss_per_sample(inputs, logits)))
     loss = torch.mean(torch.cat(losses))
-    try:
-        perplexity = torch.exp(loss)
-    except OverflowError:
-        perplexity = float("inf")
-    return loss.item(), perplexity.item()
+    return loss.item(), torch.exp(loss).item()
 ```
 
 With the `evaluate()` function we can report loss and [perplexity](/course/chapter7/3) at regular intervals. Next, we redefine our model to make sure we train from scratch again:
@@ -773,7 +773,7 @@ Now let's prepare the model, optimizer, and dataloaders so we can start training
 ```py
 from accelerate import Accelerator
 
-accelerator = Accelerator(fp16=True)
+accelerator = Accelerator()
 
 model, optimizer, train_dataloader, eval_dataloader = accelerator.prepare(
     model, optimizer, train_dataloader, eval_dataloader
